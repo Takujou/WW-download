@@ -1,0 +1,153 @@
+name: Build and deploy
+
+# Builds WinWidget Desktop from the private source repository and uploads the packages to the
+# download server. Manual runs only: forks never receive these secrets, and the source is
+# checked out with a token stored as a secret, so forks contain no source.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Source branch to build
+        type: choice
+        options: [Pre, free]
+        default: Pre
+      deploy:
+        description: Upload to the download server
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.branch }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out private source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.SOURCE_REPO }}
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.WW_PRE_TOKEN }}
+          path: src
+          persist-credentials: false
+
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ hashFiles('src/Cargo.lock') }}
+          restore-keys: cargo-
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y | Out-Null
+          }
+
+      - name: Import signing certificate
+        id: cert
+        shell: pwsh
+        env:
+          SIGN_PFX: ${{ secrets.SIGN_PFX_BASE64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+        run: |
+          if (-not $env:SIGN_PFX) { Write-Output 'No signing certificate configured; building unsigned.'; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX))
+          $password = ConvertTo-SecureString $env:SIGN_PFX_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $pfx
+          "thumbprint=$($cert.Thumbprint)" >> $env:GITHUB_OUTPUT
+
+      # Build output stays out of the public log: compiler messages quote source lines.
+      - name: Build
+        id: build
+        shell: pwsh
+        working-directory: src
+        env:
+          BRANCH: ${{ inputs.branch }}
+          LICENSE_PUBLIC_KEY: ${{ secrets.WINWIDGET_LICENSE_PUBLIC_KEY }}
+          THUMBPRINT: ${{ steps.cert.outputs.thumbprint }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          $log = Join-Path $env:RUNNER_TEMP 'build.log'
+          $sign = @{}
+          if ($env:THUMBPRINT) { $sign.CertificateThumbprint = $env:THUMBPRINT }
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          try {
+            if ($env:BRANCH -eq 'Pre') {
+              if (-not $env:LICENSE_PUBLIC_KEY) { throw 'WINWIDGET_LICENSE_PUBLIC_KEY secret is missing.' }
+              $keyFile = Join-Path $env:RUNNER_TEMP 'winwidget-public.txt'
+              Set-Content -LiteralPath $keyFile -Value $env:LICENSE_PUBLIC_KEY.Trim() -NoNewline
+              & ./packaging/Build-CloudRelease.ps1 -PublicKeyFile $keyFile -OutputDirectory $out -Channel pre @sign *> $log
+            } else {
+              & ./packaging/Build-FreeRelease.ps1 -OutputDirectory $out @sign *> $log
+            }
+          } catch {
+            Write-Output "::error::Build failed: $($_.Exception.Message)"
+            # Only rustc error headers (no code excerpts) reach the public log.
+            Select-String -LiteralPath $log -Pattern '^error(\[E\d+\])?:' | Select-Object -First 20 | ForEach-Object { $_.Line }
+            exit 1
+          }
+          $publish = Join-Path $env:RUNNER_TEMP 'publish'
+          New-Item -ItemType Directory $publish | Out-Null
+          Get-ChildItem $out -File | Copy-Item -Destination $publish
+          Get-ChildItem (Join-Path $out 'installer') -File -Filter *.exe -ErrorAction SilentlyContinue | Copy-Item -Destination $publish
+          $channel = $env:BRANCH.ToLowerInvariant()
+          $entries = Get-ChildItem $publish -File | ForEach-Object {
+            [ordered]@{ name = $_.Name; size = $_.Length; sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          }
+          [ordered]@{ channel = $channel; version = $version; built = (Get-Date).ToUniversalTime().ToString('o'); files = @($entries) } |
+            ConvertTo-Json -Depth 4 | Set-Content (Join-Path $publish 'latest.json') -Encoding utf8
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+          "dir=$publish" >> $env:GITHUB_OUTPUT
+          Get-ChildItem $publish | ForEach-Object { Write-Output "$($_.Name)  $($_.Length)" }
+
+      - name: Deploy
+        if: inputs.deploy
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+          PORT: ${{ vars.DEPLOY_PORT }}
+          USER_NAME: ${{ vars.DEPLOY_USER }}
+          ROOT: ${{ vars.DEPLOY_PATH }}
+          DIR: ${{ steps.build.outputs.dir }}
+          CHANNEL: ${{ steps.build.outputs.channel }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/deploy_key"; kh="$RUNNER_TEMP/known_hosts"
+          printf '%s\n' "$SSH_KEY" > "$key"; chmod 600 "$key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$kh"
+          opts=(-i "$key" -o UserKnownHostsFile="$kh" -o StrictHostKeyChecking=yes -o BatchMode=yes)
+          dir=$(cygpath -u "$DIR")
+          dest="$ROOT/$CHANNEL/$VERSION"
+          ssh -p "$PORT" "${opts[@]}" "$USER_NAME@$HOST" "mkdir -p '$dest'"
+          scp -P "$PORT" "${opts[@]}" "$dir"/* "$USER_NAME@$HOST:$dest/"
+          # latest.json at the channel root points download pages at the newest build.
+          ssh -p "$PORT" "${opts[@]}" "$USER_NAME@$HOST" "cp '$dest/latest.json' '$ROOT/$CHANNEL/.latest.tmp' && mv '$ROOT/$CHANNEL/.latest.tmp' '$ROOT/$CHANNEL/latest.json'"
+          rm -f "$key"
+          echo "Deployed $CHANNEL $VERSION"
