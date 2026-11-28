@@ -9,8 +9,8 @@ on:
       branch:
         description: Source branch to build
         type: choice
-        options: [Pre, free]
-        default: Pre
+        options: [pro, free]
+        default: pro
       deploy:
         description: Upload to the download server
         type: boolean

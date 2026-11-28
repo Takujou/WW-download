@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$SourceDirectory,
-    [Parameter(Mandatory)][ValidateSet('Pre', 'free')][string]$Branch,
+    [Parameter(Mandatory)][ValidateSet('pro', 'Pre', 'free')][string]$Branch,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$PublishDirectory,
     [string]$LicensePublicKey,
@@ -12,15 +12,17 @@ $manifest = [IO.File]::ReadAllText((Join-Path $SourceDirectory 'Cargo.toml'))
 $match = [regex]::Match($manifest, '(?ms)^\[workspace\.package\]\s*\r?\nversion\s*=\s*"([^"]+)"')
 if (-not $match.Success) { throw 'Workspace version was not found.' }
 $version = $match.Groups[1].Value
-$channel = $Branch.ToLowerInvariant()
+$paid = $Branch -ne 'free'
+# Existing clients and cloud leases use pre as the paid channel identifier.
+$channel = if ($paid) { 'pre' } else { 'free' }
 if ($Branch -eq 'free' -and $version -notmatch '^\d+\.\d+\.\d+$') {
     throw "The free branch must contain a stable version, not $version."
 }
-if ($Branch -eq 'Pre' -and $version -notmatch '^\d+\.\d+\.\d+-pre(?:\.[0-9A-Za-z-]+)*$') {
-    throw "The Pre branch must contain a licensed prerelease version, not $version."
+if ($paid -and $version -notmatch '^\d+\.\d+\.\d+(?:-pre(?:\.[0-9A-Za-z-]+)*)?$') {
+    throw "The Pro branch requires a stable version or a legacy -pre version, not $version."
 }
-if ($Branch -eq 'Pre' -and -not $LicensePublicKey) {
-    throw 'WINWIDGET_LICENSE_PUBLIC_KEY is required for paid Pre builds.'
+if ($paid -and -not $LicensePublicKey) {
+    throw 'WINWIDGET_LICENSE_PUBLIC_KEY is required for Pro builds.'
 }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 $PublishDirectory = [IO.Path]::GetFullPath($PublishDirectory)
@@ -31,9 +33,9 @@ $signing = @{}
 if ($CertificateThumbprint) { $signing.CertificateThumbprint = $CertificateThumbprint }
 Push-Location $SourceDirectory
 try {
-    if ($Branch -eq 'Pre') {
+    if ($paid) {
         [IO.File]::WriteAllText($keyFile, $LicensePublicKey.Trim())
-        & ./packaging/Build-CloudRelease.ps1 -PublicKeyFile $keyFile -OutputDirectory $OutputDirectory -Channel pre @signing *> $log
+        & ./packaging/Build-CloudRelease.ps1 -PublicKeyFile $keyFile -OutputDirectory $OutputDirectory -Channel pro @signing *> $log
     } else {
         & ./packaging/Build-FreeRelease.ps1 -OutputDirectory $OutputDirectory @signing *> $log
     }
@@ -62,7 +64,7 @@ $entries = @(Get-ChildItem -LiteralPath $PublishDirectory -File | Sort-Object Na
 })
 $updater = 0
 if (Test-Path -LiteralPath (Join-Path $SourceDirectory 'src/services/updates/mod.rs')) { $updater = 1 }
-[ordered]@{ channel = $channel; version = $version; built = [DateTime]::UtcNow.ToString('o'); updater = $updater; files = $entries } |
+[ordered]@{ channel = $channel; edition = $(if ($paid) { 'pro' } else { 'free' }); version = $version; built = [DateTime]::UtcNow.ToString('o'); updater = $updater; files = $entries } |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $PublishDirectory 'latest.json') -Encoding utf8
 if ($env:GITHUB_OUTPUT) {
     "version=$version" >> $env:GITHUB_OUTPUT
