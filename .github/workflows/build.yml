@@ -122,8 +122,10 @@ jobs:
           opts=(-i "$key" -o UserKnownHostsFile="$kh" -o StrictHostKeyChecking=yes -o BatchMode=yes)
           dir=$(cygpath -u "$DIR")
           dest="$ROOT/$CHANNEL/$VERSION"
-          ssh -p "$PORT" "${opts[@]}" "$USER_NAME@$HOST" "mkdir -p '$dest'"
-          scp -P "$PORT" "${opts[@]}" "$dir"/* "$USER_NAME@$HOST:$dest/"
+          stage="$ROOT/$CHANNEL/.upload-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ssh -p "$PORT" "${opts[@]}" "$USER_NAME@$HOST" "test ! -e '$dest' || { echo 'This version is already published; bump the source version before publishing changed packages.' >&2; exit 1; }; mkdir -p '$stage'"
+          scp -P "$PORT" "${opts[@]}" "$dir"/* "$USER_NAME@$HOST:$stage/"
+          ssh -p "$PORT" "${opts[@]}" "$USER_NAME@$HOST" "test ! -e '$dest' && mv '$stage' '$dest'"
           # latest.json at the channel root points download pages at the newest build.
           ssh -p "$PORT" "${opts[@]}" "$USER_NAME@$HOST" "cp '$dest/latest.json' '$ROOT/$CHANNEL/.latest.tmp' && mv '$ROOT/$CHANNEL/.latest.tmp' '$ROOT/$CHANNEL/latest.json'"
           rm -f "$key" "$kh"

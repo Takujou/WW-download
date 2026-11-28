@@ -60,7 +60,9 @@ $files | Copy-Item -Destination $PublishDirectory
 $entries = @(Get-ChildItem -LiteralPath $PublishDirectory -File | Sort-Object Name | ForEach-Object {
     [ordered]@{ name = $_.Name; size = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
-[ordered]@{ channel = $channel; version = $version; built = [DateTime]::UtcNow.ToString('o'); files = $entries } |
+$updater = 0
+if (Test-Path -LiteralPath (Join-Path $SourceDirectory 'src/services/updates/mod.rs')) { $updater = 1 }
+[ordered]@{ channel = $channel; version = $version; built = [DateTime]::UtcNow.ToString('o'); updater = $updater; files = $entries } |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $PublishDirectory 'latest.json') -Encoding utf8
 if ($env:GITHUB_OUTPUT) {
     "version=$version" >> $env:GITHUB_OUTPUT
