@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$SourceDirectory,
     [Parameter(Mandatory)][ValidateSet('pro', 'Pre', 'free')][string]$Branch,
+    [string]$Version,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$PublishDirectory,
     [string]$LicensePublicKey,
@@ -11,15 +12,19 @@ $SourceDirectory = (Resolve-Path -LiteralPath $SourceDirectory).Path
 $manifest = [IO.File]::ReadAllText((Join-Path $SourceDirectory 'Cargo.toml'))
 $match = [regex]::Match($manifest, '(?ms)^\[workspace\.package\]\s*\r?\nversion\s*=\s*"([^"]+)"')
 if (-not $match.Success) { throw 'Workspace version was not found.' }
-$version = $match.Groups[1].Value
+$sourceVersion = $match.Groups[1].Value
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $sourceVersion }
+$versionPattern = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-pre(?:\.[0-9A-Za-z-]+)*)?$'
+if ($Version -notmatch $versionPattern) { throw 'Package version must be a stable SemVer or a legacy -pre version.' }
+$sourceBranch = & git -C $SourceDirectory branch --show-current
+if ($LASTEXITCODE -ne 0 -or $sourceBranch -ne $Branch) {
+    throw 'The source checkout must use the selected free/pro branch.'
+}
 $paid = $Branch -ne 'free'
 # Existing clients and cloud leases use pre as the paid channel identifier.
 $channel = if ($paid) { 'pre' } else { 'free' }
-if ($Branch -eq 'free' -and $version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "The free branch must contain a stable version, not $version."
-}
-if ($paid -and $version -notmatch '^\d+\.\d+\.\d+(?:-pre(?:\.[0-9A-Za-z-]+)*)?$') {
-    throw "The Pro branch requires a stable version or a legacy -pre version, not $version."
+if ($Branch -eq 'free' -and $Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "The free edition requires a stable version, not $Version."
 }
 if ($paid -and -not $LicensePublicKey) {
     throw 'WINWIDGET_LICENSE_PUBLIC_KEY is required for Pro builds.'
@@ -33,6 +38,19 @@ $signing = @{}
 if ($CertificateThumbprint) { $signing.CertificateThumbprint = $CertificateThumbprint }
 Push-Location $SourceDirectory
 try {
+    if ($Version -ne $sourceVersion) {
+        if (-not $env:GITHUB_ACTIONS -or $env:GITHUB_ACTIONS -ne 'true') {
+            throw 'Version overrides are supported only in the ephemeral Actions source checkout.'
+        }
+        & cargo fetch --locked *> $log
+        if ($LASTEXITCODE -ne 0) { throw 'Locked source dependencies could not be prepared for the version override.' }
+        $versionEntry = [regex]::Match($match.Value, '"([^"]+)"')
+        $offset = $match.Index + $versionEntry.Groups[1].Index
+        $manifest = $manifest.Remove($offset, $sourceVersion.Length).Insert($offset, $Version)
+        [IO.File]::WriteAllText((Join-Path $SourceDirectory 'Cargo.toml'), $manifest)
+        & cargo update --workspace --offline *> $log
+        if ($LASTEXITCODE -ne 0) { throw 'The source lockfile could not be synchronized with the package version.' }
+    }
     if ($paid) {
         [IO.File]::WriteAllText($keyFile, $LicensePublicKey.Trim())
         & ./packaging/Build-CloudRelease.ps1 -PublicKeyFile $keyFile -OutputDirectory $OutputDirectory -Channel pro @signing *> $log

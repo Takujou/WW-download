@@ -11,6 +11,10 @@ on:
         type: choice
         options: [pro, free]
         default: pro
+      version:
+        description: Package version (leave blank to use the selected branch version)
+        type: string
+        required: false
       deploy:
         description: Upload to the download server
         type: boolean
@@ -89,12 +93,14 @@ jobs:
         shell: pwsh
         env:
           BRANCH: ${{ inputs.branch }}
+          PACKAGE_VERSION: ${{ inputs.version }}
           LICENSE_PUBLIC_KEY: ${{ secrets.WINWIDGET_LICENSE_PUBLIC_KEY }}
           THUMBPRINT: ${{ steps.cert.outputs.thumbprint }}
         run: |
           ./scripts/Build-Desktop.ps1 `
             -SourceDirectory ./src `
             -Branch $env:BRANCH `
+            -Version $env:PACKAGE_VERSION `
             -OutputDirectory (Join-Path $env:RUNNER_TEMP 'out') `
             -PublishDirectory (Join-Path $env:RUNNER_TEMP 'publish') `
             -LicensePublicKey $env:LICENSE_PUBLIC_KEY `

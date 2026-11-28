@@ -2,6 +2,7 @@
 
 - This public repository builds private `Takujou/WinWidget-Desktop` sources. Never commit source snapshots, compiler logs, credentials, or signing material.
 - Keep manual dispatch and the existing secret/variable names. `scripts/Build-Desktop.ps1` is the packaging interface; private source stays under `src/` on the ephemeral runner.
+- The optional version input changes only workspace package versions and their lockfile entries in the ephemeral Actions checkout. Never use it to copy Pro sources into a free build or overwrite a published version. Blank uses the selected branch's committed version.
 - `pro` is the paid development branch (previously `Pre`) and always builds with licensing enabled. It accepts stable versions and historical `-pre` versions. The `pre` cloud channel and update directory remain compatibility identifiers for Pro; do not rename or expose those protected paths as part of product branding.
 - `free` is a fixed-feature maintenance branch for plugin API compatibility, critical fixes, and security patches. Do not merge Pro into free or add new paid capabilities through compatibility work. Build only explicitly approved maintenance versions from that branch.
 - Preserve `latest.json` fields and `DEPLOY_PATH/<channel>/<version>` paths. Publish only installers, portable archives, hashes, public certificates, and signing reports.

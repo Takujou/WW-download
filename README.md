@@ -5,6 +5,8 @@ lives in a private repository; this repository holds the workflow and packaging 
 
 Run **Actions → Build and deploy → Run workflow** and pick `pro` (licensed) or `free`.
 
+The optional **version** input sets the package version for that run, for example `1.2.0` for Pro or `1.1.1` for free. Leave it blank to use the version committed on the selected branch. Overrides update only the ephemeral runner checkout and its workspace lockfile; they are not committed back. Existing published versions cannot be overwritten.
+
 Pro receives ongoing feature updates; free retains its existing features with plugin API compatibility updates, critical fixes, and security patches. The pipeline never merges Pro into free.
 
 Pro accepts stable versions and historical `-pre` versions, always with licensing enabled. The paid update directory and channel retain the legacy `pre` identifier for existing clients and leases. `scripts/Build-Desktop.ps1` calls the source repository's release scripts and includes installer and portable checksums in `latest.json`.
