@@ -31,6 +31,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
+      - name: Check out download pipeline
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Check out private source
         uses: actions/checkout@v4
         with:
@@ -82,47 +87,18 @@ jobs:
       - name: Build
         id: build
         shell: pwsh
-        working-directory: src
         env:
           BRANCH: ${{ inputs.branch }}
           LICENSE_PUBLIC_KEY: ${{ secrets.WINWIDGET_LICENSE_PUBLIC_KEY }}
           THUMBPRINT: ${{ steps.cert.outputs.thumbprint }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $out = Join-Path $env:RUNNER_TEMP 'out'
-          $log = Join-Path $env:RUNNER_TEMP 'build.log'
-          $sign = @{}
-          if ($env:THUMBPRINT) { $sign.CertificateThumbprint = $env:THUMBPRINT }
-          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
-          try {
-            if ($env:BRANCH -eq 'Pre') {
-              if (-not $env:LICENSE_PUBLIC_KEY) { throw 'WINWIDGET_LICENSE_PUBLIC_KEY secret is missing.' }
-              $keyFile = Join-Path $env:RUNNER_TEMP 'winwidget-public.txt'
-              Set-Content -LiteralPath $keyFile -Value $env:LICENSE_PUBLIC_KEY.Trim() -NoNewline
-              & ./packaging/Build-CloudRelease.ps1 -PublicKeyFile $keyFile -OutputDirectory $out -Channel pre @sign *> $log
-            } else {
-              & ./packaging/Build-FreeRelease.ps1 -OutputDirectory $out @sign *> $log
-            }
-          } catch {
-            Write-Output "::error::Build failed: $($_.Exception.Message)"
-            # Only rustc error headers (no code excerpts) reach the public log.
-            Select-String -LiteralPath $log -Pattern '^error(\[E\d+\])?:' | Select-Object -First 20 | ForEach-Object { $_.Line }
-            exit 1
-          }
-          $publish = Join-Path $env:RUNNER_TEMP 'publish'
-          New-Item -ItemType Directory $publish | Out-Null
-          Get-ChildItem $out -File | Copy-Item -Destination $publish
-          Get-ChildItem (Join-Path $out 'installer') -File -Filter *.exe -ErrorAction SilentlyContinue | Copy-Item -Destination $publish
-          $channel = $env:BRANCH.ToLowerInvariant()
-          $entries = Get-ChildItem $publish -File | ForEach-Object {
-            [ordered]@{ name = $_.Name; size = $_.Length; sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
-          }
-          [ordered]@{ channel = $channel; version = $version; built = (Get-Date).ToUniversalTime().ToString('o'); files = @($entries) } |
-            ConvertTo-Json -Depth 4 | Set-Content (Join-Path $publish 'latest.json') -Encoding utf8
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "channel=$channel" >> $env:GITHUB_OUTPUT
-          "dir=$publish" >> $env:GITHUB_OUTPUT
-          Get-ChildItem $publish | ForEach-Object { Write-Output "$($_.Name)  $($_.Length)" }
+          ./scripts/Build-Desktop.ps1 `
+            -SourceDirectory ./src `
+            -Branch $env:BRANCH `
+            -OutputDirectory (Join-Path $env:RUNNER_TEMP 'out') `
+            -PublishDirectory (Join-Path $env:RUNNER_TEMP 'publish') `
+            -LicensePublicKey $env:LICENSE_PUBLIC_KEY `
+            -CertificateThumbprint $env:THUMBPRINT
 
       - name: Deploy
         if: inputs.deploy
@@ -140,6 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/deploy_key"; kh="$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$key" "$kh"' EXIT
           printf '%s\n' "$SSH_KEY" > "$key"; chmod 600 "$key"
           printf '%s\n' "$KNOWN_HOSTS" > "$kh"
           opts=(-i "$key" -o UserKnownHostsFile="$kh" -o StrictHostKeyChecking=yes -o BatchMode=yes)
@@ -149,5 +126,5 @@ jobs:
           scp -P "$PORT" "${opts[@]}" "$dir"/* "$USER_NAME@$HOST:$dest/"
           # latest.json at the channel root points download pages at the newest build.
           ssh -p "$PORT" "${opts[@]}" "$USER_NAME@$HOST" "cp '$dest/latest.json' '$ROOT/$CHANNEL/.latest.tmp' && mv '$ROOT/$CHANNEL/.latest.tmp' '$ROOT/$CHANNEL/latest.json'"
-          rm -f "$key"
+          rm -f "$key" "$kh"
           echo "Deployed $CHANNEL $VERSION"

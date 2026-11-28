@@ -1,10 +1,11 @@
 # WW-download
 
 Builds WinWidget Desktop and publishes the packages to the download server. The source code
-lives in a private repository; this repository only holds the workflow, so forks contain no
-source.
+lives in a private repository; this repository holds the workflow and packaging interface, so forks contain no private source.
 
 Run **Actions → Build and deploy → Run workflow** and pick `Pre` (licensed) or `free`.
+
+`Pre` accepts paid `-pre` versions, such as `1.2.0-pre`; `free` accepts stable versions, such as `1.2.0`. The pipeline never promotes Pre into free. `scripts/Build-Desktop.ps1` calls the source repository's release scripts and includes installer and portable checksums in `latest.json`.
 
 | Kind | Name | Purpose |
 | --- | --- | --- |

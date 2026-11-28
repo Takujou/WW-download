@@ -1,0 +1,6 @@
+/src/
+/out/
+/publish/
+*.log
+*.pfx
+*.public-key.txt
